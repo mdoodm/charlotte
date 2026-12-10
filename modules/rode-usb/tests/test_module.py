@@ -94,8 +94,11 @@ class FakeSystem:
             if args[1] == "55":
                 return 0, f"Volume: {self.sink_volume:.2f}" + (" [MUTED]" if self.sink_muted else "") + "\n"
             if args[1] == "56":
-                return 0, "Volume: 1.00" + (" [MUTED]" if self.source_muted else "") + "\n"
+                return 0, f"Volume: {getattr(self, 'source_volume', 1.0):.2f}" + (" [MUTED]" if self.source_muted else "") + "\n"
             return 1, ""
+        if args[0] == "set-volume" and args[1] == "-l" and args[3] == "56":
+            self.source_volume = float(args[4])
+            return 0, ""
         if args[0] == "set-volume" and args[1] == "55":
             self.sink_volume = round(float(args[2]), 2)
             return 0, ""
@@ -242,6 +245,14 @@ class Writes(unittest.TestCase):
         self.assertIs(self.apply(dev, "monitor.enabled", False)["actual"], False)
         self.assertEqual(fake.monitor, "off")
         self.assertEqual(self.apply(dev, "monitor.enabled", 1)["error"]["code"], "rejected")
+
+    def test_mic_boost_sets_source_volume_and_rejects_out_of_range(self):
+        fake, device = make()
+        self.assertEqual(self.apply(device, "mic.boost", 500)["actual"], 500)
+        self.assertEqual(fake.source_volume, 5.0)
+        self.assertIn(["wpctl", "set-volume", "-l", "5.00", "56", "5.0000"], fake.calls)
+        for value in (99, 501, "x", True):
+            self.assertEqual(self.apply(device, "mic.boost", value)["error"]["code"], "rejected", value)
 
     def test_mic_mute_uses_the_source_node(self):
         fake, dev = make()

@@ -45,6 +45,7 @@ COMPONENT = "usb19f7:0015"
 
 MIC_GAIN = "Mic Capture Volume"
 MONITOR_SWITCH = "Mic Playback Switch"
+BOOST_MAX = 500  # software gain on the capture node, percent; 100 = off
 GAIN_MAX = 40  # 0 dB .. 40 dB, 1 dB per step, read from the control's range
 
 USB_ROOT = "/sys/bus/usb/devices"
@@ -231,6 +232,14 @@ class RodeMic:
                 "step": 1,
             },
             "mic.mute": {"kind": "toggle", "label": "Mute microphone"},
+            "mic.boost": {
+                "kind": "slider",
+                "label": "Software boost",
+                "unit": "%",
+                "min": 100,
+                "max": BOOST_MAX,
+                "step": 5,
+            },
             "monitor.enabled": {
                 "kind": "toggle",
                 "label": "Direct monitoring (hear yourself)",
@@ -241,7 +250,7 @@ class RodeMic:
         }
         panels = [
             {"id": "microphone", "label": "Microphone", "order": 0,
-             "settings": ["mic.gain", "mic.mute", "monitor.enabled"]},
+             "settings": ["mic.gain", "mic.mute", "mic.boost", "monitor.enabled"]},
             {"id": "headphones", "label": "Headphones", "order": 1,
              "settings": ["output.volume", "output.mute"]},
             {"id": "device", "label": "Device", "order": 2,
@@ -308,7 +317,9 @@ class RodeMic:
             "monitor.enabled": self.read_monitor(card),
         }
         if nodes["source"] is not None:
-            state["mic.mute"] = self.read_node(nodes["source"], "microphone mute")[1]
+            volume, muted = self.read_node(nodes["source"], "microphone volume")
+            state["mic.mute"] = muted
+            state["mic.boost"] = round(volume * 100)
         if nodes["sink"] is not None:
             volume, muted = self.read_node(nodes["sink"], "headphone volume")
             state["output.volume"] = round(volume * 100)
@@ -381,6 +392,15 @@ class RodeMic:
             raise Reject("rejected", "wpctl refused the mute change")
         return self.read_node(source, "microphone mute")[1]
 
+    def set_mic_boost(self, value):
+        value = self.need_number("mic.boost", value, 100, BOOST_MAX)
+        source = self.need_source()
+        rc, _ = self.sys.run(["wpctl", "set-volume", "-l", f"{BOOST_MAX / 100:.2f}",
+                              str(source["id"]), f"{value / 100:.4f}"])
+        if rc != 0:
+            raise Reject("rejected", "wpctl refused the microphone boost")
+        return round(self.read_node(source, "microphone volume")[0] * 100)
+
     def set_monitor(self, value):
         value = self.need_bool("monitor.enabled", value)
         card = self.require_nodes()["card"]
@@ -393,6 +413,7 @@ class RodeMic:
             "output.mute": self.set_output_mute,
             "mic.gain": self.set_mic_gain,
             "mic.mute": self.set_mic_mute,
+            "mic.boost": self.set_mic_boost,
             "monitor.enabled": self.set_monitor,
         }.get(key)
 
