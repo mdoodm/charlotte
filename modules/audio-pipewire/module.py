@@ -75,6 +75,7 @@ PRESET_LABELS = {
 # example after a band slider is moved). It is state only and cannot be chosen.
 CUSTOM_PRESET = "custom"
 
+BOOST_MAX = 500  # software gain on the capture node, percent; 100 = off
 MIC_VOLUME = "Mic Capture Volume"
 MIC_SWITCH = "Mic Capture Switch"
 SIDETONE_VOLUME = "Sidetone Playback Volume"
@@ -312,6 +313,18 @@ class KrakenAudio:
             }
         return None
 
+    def find_source(self, card, dump=None):
+        """Capture node of the same ALSA card as the sink, else None."""
+        for obj in dump if dump is not None else self.dump():
+            if not str(obj.get("type", "")).endswith("Node"):
+                continue
+            props = obj.get("info", {}).get("props", {})
+            if props.get("media.class") != "Audio/Source":
+                continue
+            if str(props.get("alsa.card")) == str(card):
+                return {"id": obj["id"]}
+        return None
+
     def require_sink(self):
         sink = self.find_sink()
         if sink is None or sink["card"] is None:
@@ -361,6 +374,14 @@ class KrakenAudio:
                 "step": 1,
             },
             "mic.mute": {"kind": "toggle", "label": "Mute microphone"},
+            "mic.boost": {
+                "kind": "slider",
+                "label": "Software boost",
+                "unit": "%",
+                "min": 100,
+                "max": BOOST_MAX,
+                "step": 5,
+            },
             "sidetone.enabled": {"kind": "toggle", "label": "Sidetone (hear yourself)"},
             "sidetone.volume": {
                 "kind": "slider",
@@ -396,7 +417,7 @@ class KrakenAudio:
             {"id": "audio", "label": "Audio", "order": 0,
              "settings": ["output.volume", "output.mute"]},
             {"id": "microphone", "label": "Microphone", "order": 1,
-             "settings": ["mic.volume", "mic.mute", "sidetone.enabled", "sidetone.volume"]},
+             "settings": ["mic.volume", "mic.mute", "mic.boost", "sidetone.enabled", "sidetone.volume"]},
             {"id": "equaliser", "label": "Equaliser", "order": 2,
              "settings": ["eq.enabled", "eq.route", "eq.preset", *band_keys]},
         ]
@@ -448,6 +469,14 @@ class KrakenAudio:
         muted = self.amixer_get(card, MIC_SWITCH)[0] != "on"
         return percent, muted
 
+    def read_boost(self, card, dump=None):
+        source = self.find_source(card, dump)
+        if source is None:
+            return None
+        rc, out = self.sys.run(["wpctl", "get-volume", str(source["id"])])
+        parsed = parse_wpctl_volume(out) if rc == 0 else None
+        return round(parsed[0] * 100) if parsed else None
+
     def read_sidetone(self, card):
         raw = [int(v) for v in self.amixer_get(card, SIDETONE_VOLUME)]
         enabled = self.amixer_get(card, SIDETONE_SWITCH)[0] == "on"
@@ -467,6 +496,7 @@ class KrakenAudio:
         volume, muted = self.read_volume(sink)
         mic_percent, mic_muted = self.read_mic(sink["card"])
         side_level, side_on = self.read_sidetone(sink["card"])
+        boost = self.read_boost(sink["card"], dump)
         state = {
             "output.volume": round(volume * 100),
             "output.mute": muted,
@@ -477,6 +507,8 @@ class KrakenAudio:
             "eq.enabled": False,
             "eq.route": False,
         }
+        if boost is not None:
+            state["mic.boost"] = boost
         eq = self.find_eq(dump)
         if eq is not None:
             _node, gains = eq
@@ -525,6 +557,21 @@ class KrakenAudio:
         raw = round(value * MIC_RAW_MAX / 100)
         self.amixer_set(card, MIC_VOLUME, f"{raw},{raw}")
         return self.read_mic(card)[0]
+
+    def set_mic_boost(self, value):
+        value = self.need_number("mic.boost", value, 100, BOOST_MAX)
+        sink = self.require_sink()
+        source = self.find_source(sink["card"])
+        if source is None:
+            raise Reject("disconnected", "Kraken microphone capture node not found")
+        rc, _ = self.sys.run(["wpctl", "set-volume", "-l", f"{BOOST_MAX / 100:.2f}",
+                              str(source["id"]), f"{value / 100:.4f}"])
+        if rc != 0:
+            raise Reject("rejected", "wpctl refused the microphone boost")
+        read = self.read_boost(sink["card"])
+        if read is None:
+            raise Reject("rejected", "could not read the microphone boost back")
+        return read
 
     def set_mic_mute(self, value):
         value = self.need_bool("mic.mute", value)
@@ -794,6 +841,7 @@ class KrakenAudio:
             "output.mute": self.set_output_mute,
             "mic.volume": self.set_mic_volume,
             "mic.mute": self.set_mic_mute,
+            "mic.boost": self.set_mic_boost,
             "sidetone.enabled": self.set_sidetone_enabled,
             "sidetone.volume": self.set_sidetone_volume,
             "eq.enabled": self.set_eq_enabled,

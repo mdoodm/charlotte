@@ -10,3 +10,5 @@ modules/*/bin/
 /design/*.png
 /.push-list.json
 backups/
+__pycache__/
+*.pyc

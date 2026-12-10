@@ -30,6 +30,7 @@ class FakeSystem:
         self.present = True
         self.volume = 0.57
         self.muted = False
+        self.source_volume = 1.0
         self.quantize_volume = None
         self.mixer = {
             "Mic Capture Volume": ["7680", "7680"],
@@ -83,6 +84,14 @@ class FakeSystem:
                                        "alsa.components": "USB1532:056d", "alsa.card": 3}},
                 }
             )
+        if self.present:
+            nodes.append(
+                {
+                    "id": 120,
+                    "type": "PipeWire:Interface:Node",
+                    "info": {"props": {"media.class": "Audio/Source", "alsa.card": 3}},
+                }
+            )
         if self.eq_running:
             flat = []
             for i, (_l, _k, freq, _q) in enumerate(mod.BANDS, start=1):
@@ -98,6 +107,12 @@ class FakeSystem:
         return nodes
 
     def wpctl(self, args):
+        if args[0] == "get-volume" and args[1] == "120":
+            return 0, f"Volume: {self.source_volume:.2f}\n"
+        if args[0] == "set-volume" and args[1] == "-l":
+            assert args[3] == "120", args
+            self.source_volume = float(args[4])
+            return 0, ""
         if args[0] == "get-volume":
             return 0, f"Volume: {self.volume:.2f}" + (" [MUTED]" if self.muted else "") + "\n"
         if args[0] == "set-volume":
@@ -279,6 +294,19 @@ class OutputAndMic(unittest.TestCase):
         self.assertEqual(fake.mixer["Mic Capture Volume"], ["3840", "3840"])
         apply(device, "mic.volume", 0)
         self.assertEqual(fake.mixer["Mic Capture Volume"], ["0", "0"])
+
+    def test_mic_boost_sets_source_volume_above_unity(self):
+        fake, device = make()
+        self.assertEqual(apply(device, "mic.boost", 500)["actual"], 500)
+        self.assertEqual(fake.source_volume, 5.0)
+        self.assertIn(["wpctl", "set-volume", "-l", "5.00", "120", "5.0000"], fake.calls)
+        self.assertEqual(apply(device, "mic.boost", 100)["actual"], 100)
+
+    def test_mic_boost_out_of_range_is_rejected(self):
+        fake, device = make()
+        for value in (99, 501, "x", True):
+            self.assertEqual(apply_error(device, "mic.boost", value), "rejected", value)
+        self.assertEqual(fake.source_volume, 1.0)
 
     def test_mic_mute_is_the_inverse_of_the_capture_switch(self):
         fake, device = make()
